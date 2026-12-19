@@ -21,6 +21,20 @@ export const Home: React.FC<HomeProps> = ({ onNavigate }) => {
   }, [rollingImages.length, interval]);
 
 // 버튼 클릭 핸들러 (이벤트 전파 중지 추가)
+const handleImageClick = (image: typeof rollingImages[0]) => {
+  if (!image.button_link) return;
+
+  if (image.link_type === 'external') {
+    let url = image.button_link;
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      url = 'https://' + url;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
+  } else {
+    onNavigate(image.button_link as MenuType);
+  }
+};
+
 const handleButtonClick = (e: React.MouseEvent, image: typeof rollingImages[0]) => {
   e.stopPropagation(); // 이미지 클릭 이벤트 전파 방지
   

@@ -37,6 +37,7 @@ interface AppContextType {
   isSyncing: boolean;
 
   setIsAdmin: (val: boolean) => void;
+  signIn: (email: string, password: string) => Promise<string | null>;
   toggleSidebar: () => void;
 
   addBBSEntry: (entry: BBSEntry) => Promise<void>;
@@ -91,7 +92,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       'https://raw.githubusercontent.com/kpiiorkr/img/main/kwon.png',
     logoImageUrl:
       'https://raw.githubusercontent.com/kpiiorkr/img/main/logo.png',
-    adminPassword: 'password',
   });
   const [isAdmin, setIsAdminState] = useState(false);
   const [settingsRowId, setSettingsRowId] = useState<string | null>(null);
@@ -190,25 +190,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   }, []);
 
-  // Supabase에서 admin password 로드
-  const loadAdminPassword = useCallback(async () => {
-    try {
-      const { data, error } = await supabase
-        .from('admin_settings')
-        .select('*')
-        .eq('setting_key', 'admin_password')
-        .single();
-
-      if (!error && data) {
-        const password = data.setting_value?.password || 'password';
-        setSettings(prev => ({ ...prev, adminPassword: password }));
-        console.log('Loaded admin password from Supabase');
-      }
-    } catch (e) {
-      console.error('Error loading admin password:', e);
-    }
-  }, []);
-
   // 정회원 프로필 로드
   const loadMemberProfiles = useCallback(async () => {
     try {
@@ -252,8 +233,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   useEffect(() => {
     const loadFromStorageAndSupabase = async () => {
       try {
-        const savedAdmin = localStorage.getItem('kpii_is_admin');
-        if (savedAdmin) setIsAdminState(savedAdmin === 'true');
+        // 예전 버전이 남긴 관리자 플래그 제거 (권한은 Supabase Auth 세션으로만 판단)
+        localStorage.removeItem('kpii_is_admin');
 
         // Supabase settings를 먼저 로드
         const { data, error } = await supabase
@@ -283,7 +264,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         );
         if (savedSettings) {
           const parsed = JSON.parse(savedSettings);
-          const { logoImageUrl, founderImageUrl, chairmanImageUrl, adminPassword, ...otherSettings } = parsed;
+          const { logoImageUrl, founderImageUrl, chairmanImageUrl, adminPassword: _legacyPassword, ...otherSettings } = parsed;
           setSettings(prev => ({ ...prev, ...otherSettings }));
         }
 
@@ -292,12 +273,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
         // Rolling images 로드
         await loadRollingImages();
-
-        // Inquiries 로드 (Supabase 우선)
-        await loadInquiries();
-
-        // Admin password 로드
-        await loadAdminPassword();
 
         // 정회원 프로필 로드
         await loadMemberProfiles();
@@ -310,7 +285,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     };
 
     loadFromStorageAndSupabase();
-  }, [loadRollingImages, loadInquiries, loadAdminPassword, loadBBSData, loadMemberProfiles]);
+  }, [loadRollingImages, loadBBSData, loadMemberProfiles]);
 
   // localStorage 저장 (비밀번호, BBS, inquiries 제외)
   useEffect(() => {
@@ -319,11 +294,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     try {
       // BBS와 inquiries는 Supabase에만 저장
       
-      // settings에서 adminPassword 제외하고 저장
-      const { adminPassword, ...settingsToSave } = settings;
       localStorage.setItem(
         STORAGE_KEYS.SETTINGS,
-        JSON.stringify(settingsToSave)
+        JSON.stringify(settings)
       );
     } catch (e) {
       console.warn(
@@ -333,9 +306,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   }, [settings, isInitialized]);
 
+  // 관리자 권한: Supabase Auth 세션 기준. 실제 쓰기 권한은 DB의 RLS 정책(admins 테이블)이 강제합니다.
+  useEffect(() => {
+    const applySession = async (hasSession: boolean) => {
+      if (!hasSession) {
+        setIsAdminState(false);
+        setInquiries([]);
+        return;
+      }
+      const { data, error } = await supabase.rpc('is_admin');
+      const ok = !error && data === true;
+      setIsAdminState(ok);
+      if (ok) {
+        await loadInquiries();
+      } else {
+        await supabase.auth.signOut();
+      }
+    };
+
+    supabase.auth.getSession().then(({ data }) => applySession(!!data.session));
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      // 콜백 안에서 Supabase 호출이 막히지 않도록 다음 틱에 실행
+      setTimeout(() => applySession(!!session), 0);
+    });
+    return () => sub.subscription.unsubscribe();
+  }, [loadInquiries]);
+
+  const signIn = useCallback(async (email: string, password: string) => {
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) return '이메일 또는 비밀번호가 올바르지 않습니다.';
+    const { data, error: rpcError } = await supabase.rpc('is_admin');
+    if (rpcError || data !== true) {
+      await supabase.auth.signOut();
+      return '관리자 권한이 없는 계정입니다.';
+    }
+    return null;
+  }, []);
+
   const setIsAdmin = useCallback((val: boolean) => {
-    setIsAdminState(val);
-    localStorage.setItem('kpii_is_admin', String(val));
+    // 로그인은 signIn으로만 가능. false는 로그아웃.
+    if (!val) {
+      supabase.auth.signOut();
+      setIsAdminState(false);
+      setInquiries([]);
+    }
   }, []);
 
   // BBS (Supabase 동기화)
@@ -520,31 +534,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const updateAdminPassword = useCallback(
     async (password: string) => {
-      try {
-        const { error } = await supabase
-          .from('admin_settings')
-          .upsert({
-            setting_key: 'admin_password',
-            setting_value: { password },
-          }, {
-            onConflict: 'setting_key'
-          });
-
-        if (error) {
-          console.error('Failed to save password:', error);
-          throw error;
-        }
-
-        setSettings(prev => ({
-          ...prev,
-          adminPassword: password,
-        }));
-        
-        console.log('Admin password saved to Supabase');
-      } catch (e) {
-        console.error('Error updating admin password:', e);
-        alert('비밀번호 저장에 실패했습니다.');
-        throw e;
+      const { error } = await supabase.auth.updateUser({ password });
+      if (error) {
+        console.error('Error updating admin password:', error);
+        alert('비밀번호 변경에 실패했습니다.');
+        throw error;
       }
     },
     []
@@ -810,6 +804,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     isAdmin,
     isSyncing,
     setIsAdmin,
+    signIn,
     toggleSidebar,
     addBBSEntry,
     updateBBSEntry,
