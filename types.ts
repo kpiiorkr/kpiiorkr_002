@@ -48,7 +48,6 @@ export interface AppSettings {
   founderImageUrl: string;
   chairmanImageUrl: string;
   logoImageUrl: string;
-  adminPassword?: string;
 }
 
 // 정회원 프로필 인터페이스

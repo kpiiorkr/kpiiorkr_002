@@ -45,6 +45,7 @@ export const AdminPanel: React.FC = () => {
   const {
     isAdmin,
     setIsAdmin,
+    signIn,
     addBBSEntry,
     updateBBSEntry,
     deleteBBSEntry,
@@ -60,6 +61,7 @@ export const AdminPanel: React.FC = () => {
     deleteRollingImage,
   } = useApp();
 
+  const [email, setEmail] = useState('');
   const [pass, setPass] = useState('');
   const [error, setError] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -94,25 +96,30 @@ export const AdminPanel: React.FC = () => {
     Math.floor((settings.rollingImageInterval || 5000) / 1000)
   );
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (pass === (settings.adminPassword || 'password')) {
-      setIsAdmin(true);
-      setError('');
+    const message = await signIn(email.trim(), pass);
+    if (message) {
+      setError(message);
     } else {
-      setError('비밀번호가 올바르지 않습니다.');
+      setError('');
+      setPass('');
     }
   };
 
-  const handlePasswordChange = (e: React.FormEvent) => {
+  const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPassword.length < 4) {
-      alert('비밀번호는 4자리 이상이어야 합니다.');
+    if (newPassword.length < 10) {
+      alert('비밀번호는 10자 이상이어야 합니다.');
       return;
     }
-    updateAdminPassword(newPassword);
-    setNewPassword('');
-    alert('비밀번호가 성공적으로 변경되었습니다.');
+    try {
+      await updateAdminPassword(newPassword);
+      setNewPassword('');
+      alert('비밀번호가 성공적으로 변경되었습니다.');
+    } catch {
+      // 실패 알림은 updateAdminPassword에서 표시
+    }
   };
 
   const handleIntervalChange = () => {
@@ -325,7 +332,16 @@ export const AdminPanel: React.FC = () => {
           className="space-y-6"
         >
           <input
+            type="email"
+            autoComplete="username"
+            value={email}
+            onChange={e => setEmail(e.target.value)}
+            className="w-full px-5 py-4 bg-white border border-gray-100 rounded-2xl focus:ring-4 focus:ring-orange-50 transition-all outline-none font-bold"
+            placeholder="관리자 이메일"
+          />
+          <input
             type="password"
+            autoComplete="current-password"
             value={pass}
             onChange={e => setPass(e.target.value)}
             className="w-full px-5 py-4 bg-white border border-gray-100 rounded-2xl focus:ring-4 focus:ring-orange-50 transition-all outline-none font-bold"
